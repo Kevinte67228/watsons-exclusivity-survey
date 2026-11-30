@@ -1011,6 +1011,11 @@
     (function () {
       const STORAGE_KEY = "watsons_exclusivity_survey_responses_v3";
       const WEBHOOK_KEY = "watsons_exclusivity_survey_webhook_v1";
+      const DEFAULT_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbx0K4XEo0LIMDxgoK4jenEigP3cSqv7vEfA1ZQe7XULw9j3gEAWJf_puc13m5jLUnzC/exec";
+
+      function getWebhookUrl() {
+        return (localStorage.getItem(WEBHOOK_KEY) || "").trim() || DEFAULT_WEBHOOK_URL;
+      }
 
       const CSV_COLUMNS = [
         "category",
@@ -1243,17 +1248,19 @@
       }
 
       async function sendToWebhook(entry) {
-        const url = localStorage.getItem(WEBHOOK_KEY);
-        if (!url) return;
+        const url = getWebhookUrl();
+        if (!url) return { synced: false, reason: "no_url" };
         try {
           await fetch(url, {
             method: "POST",
             mode: "no-cors",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
             body: JSON.stringify(entry)
           });
+          return { synced: true };
         } catch (err) {
-          console.warn("Webhook sync skipped:", err);
+          console.warn("Webhook sync failed:", err);
+          return { synced: false, reason: "network_error" };
         }
       }
 
@@ -1352,17 +1359,22 @@
         const btn = $("btnSubmitSave");
         const origText = btn.textContent;
         btn.disabled = true;
-        btn.textContent = "Submitting... / 提交中...";
+        btn.textContent = "Submitting... / 提交同步中...";
         try {
           const entry = readForm();
           upsertResponse(entry);
-          await sendToWebhook(entry);
-          showToast("Submitted & Saved for " + entry.category + " / 已儲存提交！");
-          btn.textContent = "Saved / 已儲存提交 ✓";
+          const res = await sendToWebhook(entry);
+          if (res.synced) {
+            showToast(`Submitted & Synced to Cloud (${entry.category}) / 已儲存並同步至雲端！`);
+            btn.textContent = "Synced to Cloud / 已同步至雲端 ✓";
+          } else {
+            showToast(`Saved locally only, sync failed (${entry.category}) / 僅本機暫存，雲端同步失敗`);
+            btn.textContent = "Saved Locally Only / 僅本機暫存 !";
+          }
           setTimeout(() => {
             btn.textContent = origText;
             btn.disabled = false;
-          }, 1600);
+          }, 2000);
         } catch {
           btn.textContent = origText;
           btn.disabled = false;
@@ -1373,18 +1385,22 @@
         if (!validateForm()) return;
         const entry = readForm();
         upsertResponse(entry);
-        await sendToWebhook(entry);
-        showToast("Saved " + entry.category + " / 已暫存");
+        const res = await sendToWebhook(entry);
+        showToast(res.synced
+          ? `Saved & Synced to Cloud (${entry.category}) / 已暫存並同步至雲端`
+          : `Saved locally only, sync failed (${entry.category}) / 僅本機暫存，雲端同步失敗`);
       });
 
       $("btnSaveAndExportCsv").addEventListener("click", async () => {
         if (!validateForm()) return;
         const entry = readForm();
         upsertResponse(entry);
-        await sendToWebhook(entry);
+        const res = await sendToWebhook(entry);
         const safeName = entry.category.replace(/[^a-zA-Z0-9_-]/g, "_");
         downloadFile(`watsons_survey_${safeName}.csv`, toCsv([entry]), "text/csv;charset=utf-8;");
-        showToast("Exported CSV for " + entry.category);
+        showToast(res.synced
+          ? `Exported CSV & Synced to Cloud (${entry.category}) / 已匯出並同步至雲端`
+          : `Exported CSV (Local only, sync failed) / 已匯出（僅本機暫存，同步失敗）`);
       });
 
       $("btnCopyEmail").addEventListener("click", async () => {
@@ -1540,7 +1556,7 @@
 
       // Webhook Modal
       $("btnOpenWebhookModal").addEventListener("click", () => {
-        $("webhookUrlInput").value = localStorage.getItem(WEBHOOK_KEY) || "";
+        $("webhookUrlInput").value = getWebhookUrl();
         $("webhookModal").classList.add("open");
       });
       $("btnCloseModal").addEventListener("click", () => $("webhookModal").classList.remove("open"));
